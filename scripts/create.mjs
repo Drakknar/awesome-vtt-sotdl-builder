@@ -432,39 +432,32 @@ const TIMEOUT = 120_000;
 /*
  * The GM user can be connected from more than one client (a second tab, another device, a login that skips Foundry's
  * join form). Every one of them is `activeGM.isSelf` and would create its own copy of a player's character, so the
- * clients of that user elect one: each sends a random claim for the request, waits CLAIM_WINDOW for the others' and
- * only the lowest claim creates. Claims count only from the same Foundry user (the server sets the sender id).
+ * requesting player chooses: each GM client sends a claim and waits, and the player grants the first claim it receives
+ * for the request. Only the granted client creates. A late client (a slow or backgrounded tab) finds the request
+ * already granted, however late it is. Timing between GM clients plays no part: the server delivers the player's
+ * request to every client before any claim, so a GM client can't tell from the claims whether it is late.
  */
-const CLAIM_WINDOW = 500;
-const CLAIM_TTL = 10_000;
-const claims = new Map();
+const claiming = new Map();
 
 /**
- * The other clients' claims seen for a request (kept for CLAIM_TTL, so a claim that arrives before the request counts).
+ * Claim a request for this client and wait for the requesting player's answer.
  * @param {string} requestId
- * @returns {Set<string>}
+ * @param {string} playerId  The user who sent the request; only that user's grant counts.
+ * @returns {Promise<boolean>}  True when this client is the one to create.
  */
-function claimsFor(requestId) {
-  let seen = claims.get(requestId);
-  if ( !seen ) {
-    seen = new Set();
-    claims.set(requestId, seen);
-    setTimeout(() => claims.delete(requestId), CLAIM_TTL);
-  }
-  return seen;
-}
-
-/**
- * Claim a request for this client: true when no other client of this user claimed it with a lower value.
- * @param {string} requestId
- * @returns {Promise<boolean>}
- */
-async function electCreator(requestId) {
+function requestGrant(requestId, playerId) {
+  if ( claiming.has(requestId) ) return Promise.resolve(false);
   const nonce = foundry.utils.randomID();
-  const seen = claimsFor(requestId);
-  game.socket.emit(CHANNEL, { type: "claim", requestId, nonce });
-  await new Promise(resolve => setTimeout(resolve, CLAIM_WINDOW));
-  return [...seen].every(other => nonce < other);
+  return new Promise(resolve => {
+    const done = granted => {
+      clearTimeout(timer);
+      claiming.delete(requestId);
+      resolve(granted);
+    };
+    const timer = setTimeout(() => done(false), TIMEOUT);
+    claiming.set(requestId, { playerId, nonce, done });
+    game.socket.emit(CHANNEL, { type: "claim", requestId, userId: playerId, nonce });
+  });
 }
 
 /**
@@ -502,15 +495,24 @@ export function registerSocket() {
       return;
     }
     if ( data?.type === "claim" ) {
-      const ok = (senderId === game.user.id) && (typeof data.requestId === "string") && (typeof data.nonce === "string");
-      if ( ok ) claimsFor(data.requestId.slice(0, 32)).add(data.nonce.slice(0, 32));
+      // This client asked for the character: grant the first GM claim, ignore the rest.
+      const entry = data.userId === game.user.id ? pending.get(data.requestId) : null;
+      if ( !entry || entry.granted || !game.users.get(senderId)?.isGM || (typeof data.nonce !== "string") ) return;
+      entry.granted = true;
+      game.socket.emit(CHANNEL, { type: "grant", requestId: data.requestId, userId: senderId, nonce: data.nonce });
+      return;
+    }
+    if ( data?.type === "grant" ) {
+      const entry = claiming.get(data.requestId);
+      if ( !entry || (data.userId !== game.user.id) || (senderId !== entry.playerId) ) return;
+      entry.done(data.nonce === entry.nonce);
       return;
     }
     if ( (data?.type !== "create") || !game.users.activeGM?.isSelf ) return;
     const user = game.users.get(senderId);
     const requestId = typeof data.requestId === "string" ? data.requestId.slice(0, 32) : "";
     if ( !user || user.isGM || !requestId ) return;
-    if ( !await electCreator(requestId) ) return;
+    if ( !await requestGrant(requestId, user.id) ) return;
     const reply = payload => game.socket.emit(CHANNEL, { type: "created", requestId, userId: user.id, ...payload });
     if ( !game.settings.get(MODULE_ID, "playersMayCreate") ) return reply({ error: loc("AVTTSB.Create.Error.NotAllowed") });
     try {
