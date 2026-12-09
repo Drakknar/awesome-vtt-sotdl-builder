@@ -10,10 +10,12 @@
   "system:demonlord:6.2.0": "done:2026-11-19",
   "system:demonlord:6.3.0": "done:2026-12-04",
   "system:demonlord:6.4.0": "done:2026-12-05",
+  "system:demonlord:6.4.1": "done:2026-12-09",
   "system:from:demonlord:6.1.12": "6.1.11",
   "system:from:demonlord:6.1.13": "6.1.12",
   "system:from:demonlord:6.1.14": "6.1.13",
   "system:from:demonlord:6.2.0": "6.1.14",
   "system:from:demonlord:6.3.0": "6.2.0",
-  "system:from:demonlord:6.4.0": "6.3.0"
+  "system:from:demonlord:6.4.0": "6.3.0",
+  "system:from:demonlord:6.4.1": "6.4.0"
 }
